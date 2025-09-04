@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>台鐵九曲堂車站辦公日曆(含農曆標示)</title>
+  <script src="https://cdn.jsdelivr.net/npm/solarlunar/lib/solarlunar.min.js"></script>
+  <style>
+    body { font-family: "Noto Sans TC", sans-serif; padding: 20px; background: #f9f9f9; display: flex; flex-direction: column; align-items: center; }
+    h2 { color: #333; text-align: center; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; justify-content: center; }
+    input, select, button { padding: 5px 10px; }
+    table { width: 100%; max-width: 800px; border-collapse: collapse; margin-top: 20px; min-width: 600px; }
+    th, td { border: 1px solid #ccc; height: 70px; vertical-align: top; padding: 3px; font-size: 12px; background: white; }
+    th { background: #eee; font-size: 16px; text-align: center; height: 50px; }
+    .weekend { background-color: #f9f1a1; }
+    .highlight-today { background-color: #B3D9D9 !important; font-weight: bold; color: white !important; }
+    .holiday-cell { background-color: #f7a7a7 !important; }
+    .date-label { font-weight: bold; }
+    .shift { margin-top: 2px; }
+    .holiday, .lunar { font-size: 10px; }
+    .lunar { color: #555; }
+    .leave { margin-top: 4px; font-size: 11px; font-weight: bold; border-radius: 3px; padding: 2px; display: inline-block; }
+
+    #leave-stats { margin-top: 20px; max-width: 800px; width: 100%; font-size: 14px; background: #fff3cd; padding: 10px; border-radius: 5px; }
+    #calendar-table td { cursor: pointer; transition: background-color 0.3s ease; }
+    #calendar-table td:hover { background-color: #d0ebff; }
+    .calendar-header { display: flex; align-items: center; justify-content: center; gap: 15px; }
+
+    /* modal */
+    .modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); justify-content: center; align-items: center; }
+    .modal-content { background: white; padding: 20px; border-radius: 8px; width: 300px; }
+
+    @media (max-width: 700px) { table { min-width: unset; font-size: 10px; } th, td { height: 50px; } }
+    @media print { .controls, h2, button, #leave-stats { display: none; } }
+  </style>
+</head>
+<body>
+  <h2>📅 台鐵九曲堂車站辦公日曆(含農曆標示)</h2>
+  <div class="controls">
+    <label>月份：<input type="month" id="month-select" onchange="generateCalendar()"></label>
+    <label>班別：
+      <select id="group" onchange="generateCalendar()">
+        <option value="A">站長班 (A班)</option>
+        <option value="B">古副班 (B班)</option>
+        <option value="C">廖副班 (C班)</option>
+      </select>
+    </label>
+    <button onclick="window.print()">🖨️ 列印</button>
+    <button onclick="clearYearLeaves()">🧹 清除當年請假資料</button>
+    <button onclick="clearAllLeaves()">🧹 清除全部請假資料</button>
+  </div>
+
+  <div class="calendar-header">
+    <button onclick="changeMonth(-1)">⬅️ 上個月</button>
+    <h3 id="calendar-title"></h3>
+    <button onclick="changeMonth(1)">➡️ 下個月</button>
+  </div>
+
+  <table id="calendar-table">
+    <thead><tr><th>日</th><th>一</th><th>二</th><th>三</th><th>四</th><th>五</th><th>六</th></tr></thead>
+    <tbody></tbody>
+  </table>
+
+  <div id="leave-stats"><b>📊 假別統計：</b> 目前無請假</div>
+
+  <!-- modal -->
+  <div id="leave-modal" class="modal">
+    <div class="modal-content">
+      <h4>請假設定</h4>
+      <label>假別：
+        <select id="leave-type"></select>
+      </label><br><br>
+      <label>備註：<input type="text" id="leave-remark-input"></label><br><br>
+      <button onclick="saveLeave()">💾 儲存</button>
+      <button onclick="deleteLeave()">🗑️ 清除此日期假期</button>
+      <button onclick="closeModal()">❌ 取消</button>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "leaveData-v1";
+    let selectedDate = null;
+    let leaveData = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+    const shifts = ['日班', '夜班', '休班'];
+    const groupNames = { A: '站長班', B: '古副班', C: '廖副班' };
+    const groupOffsets = { A: 0, B: 1, C: 2 };
+
+    const shiftColors = { '日班': '#FF8000', '夜班': '#2196F3', '休班': '#9E9E9E' };
+
+    const leaveTypes = {
+      '特休': '#a2d2ff',
+      '休息日': '#FF9797',
+      '婚假': '#d4a5a5',
+      '喪假': '#555',
+      '病假': '#b2f7ef',
+      '公傷病假': '#d9a5b3',
+      '事假': '#ffe0ac',
+      '公假': '#ffb3c6',
+      '生理假': '#f0a6ca',
+      '產假': '#cdb4db',
+      '產檢假': '#cdb4db',
+      '陪產檢及陪產假': '#cdb4db',
+      '安胎假': '#cdb4db',
+      '育嬰留職停薪': '#90be6d',
+      '家庭照顧假': '#ffafcc'
+    };
+
+    const holidays = {
+      "2025": {
+        "2025-01-01": "元旦",
+        "2025-01-25": "農曆春節",
+        "2025-01-26": "農曆春節",
+        "2025-01-27": "農曆春節",
+        "2025-02-02": "農曆春節",
+        "2025-02-28": "和平紀念日",
+        "2025-03-02": "和平紀念日",
+        "2025-04-03": "兒童節",
+        "2025-04-04": "兒童節",
+        "2025-04-05": "民族掃墓節",
+        "2025-04-06": "民族掃墓節",
+        "2025-05-30": "端午節",
+        "2025-05-31": "端午節",
+        "2025-06-01": "端午節",
+        "2025-09-28": "教師節",
+        "2025-09-29": "教師節補假",
+        "2025-10-06": "中秋節",
+        "2025-10-10": "國慶日",
+        "2025-10-25": "光復節",
+        "2025-10-26": "光復節補假",
+        "2025-12-25": "聖誕節"
+      },
+      "2026": {
+        "2026-01-01": "元旦",
+        "2026-02-16": "除夕",
+        "2026-02-17": "農曆春節",
+        "2026-02-18": "農曆春節",
+        "2026-02-19": "農曆春節",
+        "2026-02-20": "農曆春節",
+        "2026-02-28": "和平紀念日",
+        "2026-04-04": "兒童節",
+        "2026-04-05": "清明節",
+        "2026-05-01": "勞動節",
+        "2026-06-19": "端午節",
+        "2026-09-25": "中秋節",
+        "2026-09-28": "教師節",
+        "2026-10-10": "國慶日",
+        "2026-10-25": "光復節",
+        "2026-12-25": "聖誕節"
+      }
+    };
+
+    // 初始化下拉
+    window.onload = () => {
+      const select = document.getElementById('leave-type');
+      Object.keys(leaveTypes).forEach(t => {
+        const opt = document.createElement('option');
+        opt.value = t; opt.textContent = t;
+        select.appendChild(opt);
+      });
+      const today = new Date().toISOString().slice(0, 7);
+      document.getElementById('month-select').value = today;
+      generateCalendar();
+    };
+
+    function renderLunar(date) {
+      try {
+        const l = solarlunar.solar2lunar(date.getFullYear(), date.getMonth()+1, date.getDate());
+        return `農曆${l.monthCn}${l.dayCn}`;
+      } catch { return ''; }
+    }
+
+    function renderLeave(dateStr, group) {
+      const key = `${group}-${dateStr}`;
+      if (!leaveData[key]) return '';
+      const leave = leaveData[key];
+      return `<div class="leave" style="background:${leaveTypes[leave.type]}; color:${leave.type==='喪假'?'white':'black'}">${leave.type}</div>${leave.remark?`<div>${leave.remark}</div>`:''}`;
+    }
+
+    function createCalendarCell(year, month, day, group) {
+      const date = new Date(year, month-1, day);
+      const dateStr = `${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+      const cell = document.createElement('td');
+
+      const baseDate = new Date(Date.UTC(2025,0,1));
+      const utcCurrentDate = new Date(Date.UTC(year, month-1, day));
+      const totalDays = Math.floor((utcCurrentDate - baseDate)/(1000*60*60*24));
+      const shift = shifts[(totalDays + groupOffsets[group]) % 3];
+
+      if (date.getDay()===0 || date.getDay()===6) cell.classList.add('weekend');
+      const today = new Date();
+const todayStr = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
+
+if (date.getFullYear() === today.getFullYear() &&
+    date.getMonth() === today.getMonth() &&
+    date.getDate() === today.getDate()) {
+    cell.classList.add('highlight-today');
+}
+
+      cell.innerHTML = `<div class="date-label">${day}</div>
+                        <div class="shift" style="color:${shiftColors[shift]}">${groupNames[group]} - ${shift}</div>
+                        <div class="lunar">${renderLunar(date)}</div>
+                        ${renderLeave(dateStr, group)}`;
+
+      // 假日顯示
+      const currentHolidays = holidays[String(year)] || {};
+      if (currentHolidays[dateStr]) {
+        cell.classList.add('holiday-cell');
+        cell.innerHTML += `<div class="holiday">${currentHolidays[dateStr]}</div>`;
+      }
+
+      cell.onclick = () => {
+        selectedDate = dateStr;
+        document.getElementById('leave-modal').style.display = 'flex';
+      };
+      return cell;
+    }
+
+    function generateCalendar() {
+      const [year, month] = document.getElementById('month-select').value.split('-').map(Number);
+      const group = document.getElementById('group').value;
+      const tbody = document.querySelector('#calendar-table tbody');
+      tbody.innerHTML = '';
+      document.getElementById('calendar-title').textContent = `${year}年 ${month}月`;
+
+      const daysInMonth = new Date(year, month, 0).getDate();
+      let row = document.createElement('tr');
+      const firstDay = new Date(year, month-1, 1).getDay();
+      for (let i=0;i<firstDay;i++) row.appendChild(document.createElement('td'));
+
+      for (let day=1; day<=daysInMonth; day++) {
+        row.appendChild(createCalendarCell(year, month, day, group));
+        if (row.children.length===7) { tbody.appendChild(row); row=document.createElement('tr'); }
+      }
+      if (row.children.length>0) tbody.appendChild(row);
+      renderLeaveStats();
+    }
+
+    function saveLeave() {
+      const type = document.getElementById('leave-type').value;
+      const remark = document.getElementById('leave-remark-input').value;
+      const group = document.getElementById('group').value;
+      if (!selectedDate) return;
+      leaveData[`${group}-${selectedDate}`] = { type, remark };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(leaveData));
+      closeModal();
+      generateCalendar();
+    }
+
+    function deleteLeave() {
+      const group = document.getElementById('group').value;
+      if (!selectedDate) return;
+      delete leaveData[`${group}-${selectedDate}`];
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(leaveData));
+      closeModal();
+      generateCalendar();
+    }
+
+    function closeModal(){
+      document.getElementById('leave-modal').style.display = 'none';
+      document.getElementById('leave-remark-input').value = '';
+      selectedDate = null;
+    }
+
+    function renderLeaveStats(){
+      const group = document.getElementById('group').value;
+      const statsByYear = {};
+      Object.entries(leaveData).forEach(([key, leave]) => {
+        if (!key.startsWith(group)) return;
+        const date = key.split('-').slice(1).join('-');
+        const year = date.split('-')[0];
+        statsByYear[year] = statsByYear[year]||{};
+        statsByYear[year][leave.type] = (statsByYear[year][leave.type]||0)+1;
+      });
+      if (Object.keys(statsByYear).length===0){
+        document.getElementById('leave-stats').innerHTML = `<b>📊 假別統計：</b> 目前無請假`; return;
+      }
+      let html = `<b>📊 假別統計：</b><br>`;
+      Object.entries(statsByYear).forEach(([year, stats])=>{
+        html += `${year}年：`;
+        Object.keys(leaveTypes).forEach(t=>{ if (stats[t]) html += `${t}:${stats[t]}天，`; });
+        html = html.replace(/，$/, '<br>');
+      });
+      document.getElementById('leave-stats').innerHTML = html;
+    }
+
+    function clearAllLeaves(){
+      if (confirm("確定要清除所有請假資料嗎？")){
+        leaveData = {};
+        localStorage.removeItem(STORAGE_KEY);
+        generateCalendar();
+      }
+    }
+
+    function clearYearLeaves(){
+      const [year] = document.getElementById('month-select').value.split('-').map(Number);
+      const group = document.getElementById('group').value;
+      if (confirm(`確定要清除 ${year} 年 ${group} 的所有請假資料嗎？`)){
+        Object.keys(leaveData).forEach(key=>{
+          if (key.startsWith(group+"-"+year)) delete leaveData[key];
+        });
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(leaveData));
+        generateCalendar();
+      }
+    }
+
+    function changeMonth(offset){
+      let [year, month] = document.getElementById('month-select').value.split('-').map(Number);
+      month+=offset; if (month<1){month=12;year--;} if(month>12){month=1;year++;}
+      document.getElementById('month-select').value = `${year}-${String(month).padStart(2,'0')}`;
+      generateCalendar();
+    }
+  </script>
+</body>
+</html>
